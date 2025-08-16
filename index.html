@@ -1,0 +1,949 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Calculadora de Lucratividade de Produtos</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- SheetJS (XLSX) CDN -->
+    <script src="https://unpkg.com/xlsx/dist/xlsx.full.min.js"></script>
+    <!-- Firebase SDKs CDN -->
+    <script type="module">
+        // Importações do Firebase SDKs via CDN
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+        import { getFirestore, collection, addDoc, query, onSnapshot, orderBy, serverTimestamp, getDocs, updateDoc, doc, where, deleteDoc } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+        // Variáveis globais para as instâncias do Firebase, acessíveis no código React via `window`
+        window.firebaseApp = initializeApp;
+        window.firebaseAuth = getAuth;
+        window.firebaseSignInAnonymously = signInAnonymously;
+        window.firebaseSignInWithCustomToken = signInWithCustomToken;
+        window.firebaseOnAuthStateChanged = onAuthStateChanged;
+        window.firebaseGetFirestore = getFirestore;
+        window.firebaseCollection = collection;
+        window.firebaseAddDoc = addDoc;
+        window.firebaseQuery = query;
+        window.firebaseOnSnapshot = onSnapshot;
+        window.firebaseOrderBy = orderBy;
+        window.firebaseServerTimestamp = serverTimestamp;
+        window.firebaseGetDocs = getDocs;
+        window.firebaseUpdateDoc = updateDoc;
+        window.firebaseDoc = doc;
+        window.firebaseWhere = where;
+        window.firebaseDeleteDoc = deleteDoc;
+
+        // =========================================================================================
+        // **IMPORTANTE**: Estes valores foram preenchidos com as suas credenciais fornecidas.
+        // Se precisar de alterar, edite-os aqui.
+        // =========================================================================================
+        window.__app_id = "calculadora-de-rentabilidade"; // Seu Project ID do Firebase
+        window.__firebase_config = JSON.stringify({
+            apiKey: "AIzaSyDn-bZsgTma2lCNZJs_grsBw85OcbQnqhM",
+            authDomain: "calculadora-de-rentabilidade.firebaseapp.com",
+            projectId: "calculadora-de-rentabilidade",
+            storageBucket: "calculadora-de-rentabilidade.firebasestorage.app",
+            messagingSenderId: "542068228604",
+            appId: "1:542068228604:web:f263ffc582e63b7a6b3279",
+            measurementId: "G-6T5V804C0V"
+        });
+        window.__initial_auth_token = ""; // Deixe vazio para autenticação anónima ou insira um token customizado fornecido pela sua autenticação
+    </script>
+    <!-- React & ReactDOM CDNs -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <!-- Babel para transpilar JSX no navegador (para desenvolvimento, não recomendado para produção) -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script type="text/babel">
+        // Tabela de frete com base no peso
+        const FREIGHT_TABLE = [
+          { maxWeight: 0.3, cost: 4 },
+          { maxWeight: 0.5, cost: 5 },
+          { maxWeight: 1, cost: 5 },
+          { maxWeight: 2, cost: 5 },
+          { maxWeight: 5, cost: 15 },
+          { maxWeight: 9, cost: 32 },
+          { maxWeight: 13, cost: 63 },
+          { maxWeight: 17, cost: 73 },
+          { maxWeight: 23, cost: 89 },
+          { maxWeight: 30, cost: 106 }, // Assumindo que 30kg é o limite superior
+        ];
+
+        // Função para calcular o custo do frete com base no peso
+        const getFreightCost = (weight) => {
+          if (weight <= 0) return 0;
+          for (const range of FREIGHT_TABLE) {
+            if (weight <= range.maxWeight) {
+              return range.cost;
+            }
+          }
+          // Se o peso for maior que o máximo na tabela, retorna o custo do último item
+          return FREIGHT_TABLE[FREIGHT_TABLE.length - 1].cost;
+        };
+
+        // Componente principal da aplicação
+        const App = () => {
+          // Hooks de estado do React
+          const [products, setProducts] = React.useState([]); // Estado para armazenar os produtos da planilha
+          const [savedProducts, setSavedProducts] = React.useState([]); // Estado para armazenar produtos salvos no Firestore
+          const [showModal, setShowModal] = React.useState(false); // Estado para controlar a visibilidade do modal
+          const [modalMessage, setModalMessage] = React.useState(''); // Mensagem do modal
+          const [isXLSXLoaded, setIsXLSXLoaded] = React.useState(false); // Novo estado para verificar o carregamento da biblioteca XLSX
+          const [db, setDb] = React.useState(null); // Instância do Firestore
+          const [auth, setAuth] = React.useState(null); // Instância do Auth
+          const [userId, setUserId] = React.useState(null); // ID do usuário logado
+          const [isAuthReady, setIsAuthReady] = React.useState(false); // Estado para indicar que a autenticação está pronta
+          const [searchTerm, setSearchTerm] = React.useState(''); // Novo estado para o termo de pesquisa (aba Rentabilidade)
+          const [adsSearchTerm, setAdsSearchTerm] = React.useState(''); // Novo estado para o termo de pesquisa (aba Meus Anúncios)
+          const [activeTab, setActiveTab] = React.useState('profitability'); // Novo estado para controlar a aba ativa ('profitability' ou 'ads')
+          const modalTimerRef = React.useRef(null); // Ref para armazenar o ID do timer do modal
+          const [selectedProducts, setSelectedProducts] = React.useState({}); // Estado para checkboxes de Rentabilidade
+          const [selectedAds, setSelectedAds] = React.useState({}); // Estado para checkboxes de Meus Anúncios
+          const [showConfirmModal, setShowConfirmModal] = React.useState(false); // Estado para o modal de confirmação
+          const [confirmAction, setConfirmAction] = React.useState(null); // Função a ser executada após a confirmação
+
+          const COMMISSION_RATE = 0.16; // Taxa de comissão do marketplace (16%)
+
+          // 1. Carregamento Dinâmico da Biblioteca XLSX
+          React.useEffect(() => {
+            if (typeof window.XLSX !== 'undefined') {
+              setIsXLSXLoaded(true);
+              return;
+            }
+
+            const script = document.createElement('script');
+            script.src = "https://unpkg.com/xlsx/dist/xlsx.full.min.js";
+            script.async = true;
+            script.onload = () => {
+              setIsXLSXLoaded(true);
+              console.log('XLSX library loaded successfully.');
+            };
+            script.onerror = () => {
+              console.error('Failed to load XLSX library. Please check your network or CDN link.');
+              displayModal('Não foi possível carregar a biblioteca XLSX. Tente recarregar a página.');
+            };
+            document.body.appendChild(script);
+
+            return () => {
+              document.body.removeChild(script);
+            };
+          }, []);
+
+          // 2. Inicialização do Firebase e Autenticação
+          React.useEffect(() => {
+            const initializeFirebase = async () => {
+              try {
+                // Acessa as variáveis globais definidas no script head
+                const firebaseConfig = typeof window.__firebase_config !== 'undefined' ? JSON.parse(window.__firebase_config) : {};
+                
+                // Validação mais forte: Se a API Key não for definida ou ainda for o placeholder, emitir um aviso e desabilitar o Firestore
+                if (!firebaseConfig.apiKey || firebaseConfig.apiKey === "COLE_SUA_API_KEY_AQUI") {
+                  console.warn("Firebase: API Key não configurada ou é um placeholder. As funções de salvamento/carregamento de anúncios serão desabilitadas.");
+                  // Este modal de erro é crítico e não fecha automaticamente para forçar a atenção do utilizador
+                  setModalMessage("Atenção: A chave da API do Firebase NÃO está configurada corretamente no código HTML. Por favor, edite o código HTML para inserir as suas credenciais REAIS do Firebase (apiKey, projectId, etc.). As funções de salvar/carregar anúncios NÃO funcionarão sem isso.");
+                  setShowModal(true); // O modal não é fechado automaticamente aqui
+                  setIsAuthReady(false); // Desabilita o auth, pois a chave está incorreta
+                  return;
+                }
+
+                const app = window.firebaseApp(firebaseConfig);
+                console.log("Firebase App initialized:", app); // Log para depuração
+                
+                const firestoreDb = window.firebaseGetFirestore(app);
+                const firebaseAuth = window.firebaseAuth(app);
+
+                setDb(firestoreDb);
+                setAuth(firebaseAuth);
+
+                window.firebaseOnAuthStateChanged(firebaseAuth, async (user) => {
+                  if (user) {
+                    setUserId(user.uid);
+                    setIsAuthReady(true);
+                    console.log("Firebase authenticated. User ID:", user.uid);
+                  } else {
+                    console.log("No user signed in. Signing in anonymously...");
+                    try {
+                      if (typeof window.__initial_auth_token !== 'undefined' && window.__initial_auth_token !== "") {
+                        await window.firebaseSignInWithCustomToken(firebaseAuth, window.__initial_auth_token);
+                      } else {
+                        await window.firebaseSignInAnonymously(firebaseAuth);
+                      }
+                    } catch (authError) {
+                      console.error("Firebase Anonymous Auth failed:", authError);
+                      // Este modal de erro de autenticação também é crítico e não fecha automaticamente
+                      let errorMessage = "Falha na autenticação Firebase. Não será possível salvar/carregar anúncios. Verifique suas credenciais e regras de segurança.";
+                      if (authError.code === "auth/configuration-not-found") {
+                          errorMessage += "\nCertifique-se de que a Autenticação Anónima está ATIVADA na Consola do Firebase (Authentication > Sign-in method).";
+                      }
+                      errorMessage += " Erro: " + authError.message;
+                      setModalMessage(errorMessage);
+                      setShowModal(true); // O modal não é fechado automaticamente aqui
+                      setIsAuthReady(false); // Desabilita o auth em caso de erro
+                    }
+                  }
+                });
+              } catch (error) {
+                console.error("Erro ao inicializar Firebase:", error);
+                // Este modal de erro geral também é crítico e não fecha automaticamente
+                setModalMessage("Erro crítico ao inicializar o sistema de salvamento de dados. Por favor, verifique a consola do navegador para detalhes e suas configurações do Firebase. Detalhes: " + error.message);
+                setShowModal(true); // O modal não é fechado automaticamente aqui
+                setIsAuthReady(false); // Desabilita o auth em caso de erro
+              }
+            };
+
+            initializeFirebase();
+          }, []);
+
+          // 3. Carregar produtos salvos do Firestore
+          React.useEffect(() => {
+            if (db && userId && isAuthReady) {
+              console.log("Fetching saved products for user:", userId);
+              const appId = typeof window.__app_id !== 'undefined' ? window.__app_id : 'default-app-id';
+              const q = window.firebaseQuery(window.firebaseCollection(db, `artifacts/${appId}/users/${userId}/anuncios`), window.firebaseOrderBy("savedAt", "desc"));
+
+              const unsubscribe = window.firebaseOnSnapshot(q, (snapshot) => {
+                const fetchedProducts = [];
+                snapshot.forEach((doc) => {
+                  fetchedProducts.push({ id: doc.id, ...doc.data() });
+                });
+                setSavedProducts(fetchedProducts);
+                console.log("Saved products fetched:", fetchedProducts.length);
+              }, (error) => {
+                console.error("Erro ao buscar anúncios salvos:", error);
+                displayModal("Erro ao carregar seus anúncios salvos. Verifique as permissões do Firestore.");
+              });
+
+              return () => unsubscribe();
+            } else if (isAuthReady === false && db !== null) { // Se o auth estiver explicitamente como false devido a erro de config
+                setSavedProducts([]); // Limpa os produtos salvos, pois não há acesso
+                // Evita mostrar o modal de erro de API KEY/Auth se já estiver a ser mostrado
+                const firebaseConfig = typeof window.__firebase_config !== 'undefined' ? JSON.parse(window.__firebase_config) : {};
+                if (firebaseConfig.apiKey === "COLE_SUA_API_KEY_AQUI" || !firebaseConfig.apiKey) {
+                    // Já é tratado pelo erro inicial de inicialização, não repete
+                } else {
+                    // Pode ser um erro de permissão do Firestore, que será pego na função de busca
+                }
+            }
+          }, [db, userId, isAuthReady]);
+
+          // Função para exibir o modal com uma mensagem (e fechar automaticamente em 3s, exceto erros críticos)
+          const displayModal = (message) => {
+            setModalMessage(message);
+            setShowModal(true);
+            // Só define o timer se a mensagem NÃO for uma das mensagens de erro crítico do Firebase
+            if (!message.includes("A chave da API do Firebase NÃO está configurada") && !message.includes("Falha na autenticação Firebase") && !message.includes("Erro crítico ao inicializar o sistema de salvamento de dados")) {
+                if (modalTimerRef.current) {
+                  clearTimeout(modalTimerRef.current);
+                }
+                modalTimerRef.current = setTimeout(() => {
+                  closeModal();
+                }, 3000);
+            }
+          };
+
+          // Função para fechar o modal
+          const closeModal = () => {
+            setShowModal(false);
+            setModalMessage('');
+            if (modalTimerRef.current) {
+              clearTimeout(modalTimerRef.current);
+              modalTimerRef.current = null;
+            }
+          };
+
+          // Função para mostrar o modal de confirmação
+          const showConfirmation = (message, action) => {
+            setModalMessage(message);
+            setConfirmAction(() => action); // Armazena a função a ser executada
+            setShowConfirmModal(true);
+          };
+
+          // Lidar com a resposta do modal de confirmação
+          const handleConfirmResponse = (confirmed) => {
+            setShowConfirmModal(false);
+            if (confirmed && confirmAction) {
+              confirmAction();
+            }
+            setConfirmAction(null); // Limpa a ação
+          };
+
+          // Lidar com o upload do arquivo CSV/XLSX
+          const handleFileUpload = (event) => {
+            // Se o sistema de autenticação e salvamento não estiver pronto, mostra um modal e retorna.
+            if (!isAuthReady) {
+                displayModal("O sistema de salvamento não está pronto. Por favor, verifique se as credenciais do Firebase estão configuradas corretamente.");
+                return;
+            }
+
+            const file = event.target.files[0];
+            if (file) {
+              const reader = new FileReader();
+              reader.onload = (e) => {
+                try {
+                  const data = e.target.result;
+                  let parsedData = [];
+                  let allHeaders = [];
+
+                  if (file.name.endsWith('.csv')) {
+                    const text = new TextDecoder('utf-8').decode(data);
+                    const lines = text.split('\n').filter(line => line.trim() !== '');
+                    if (lines.length < 2) {
+                      displayModal('O arquivo CSV está vazio ou não tem cabeçalho e dados.');
+                      return;
+                    }
+                    allHeaders = lines[0].split(',').map(header => header.trim().replace(/"/g, ''));
+                    for (let i = 1; i < lines.length; i++) {
+                      const values = lines[i].split(/,(?=(?:(?:[^"]*"){2})*[^"]*$)/).map(v => v.trim().replace(/"/g, ''));
+                      const rowObject = {};
+                      allHeaders.forEach((header, idx) => {
+                        rowObject[header] = values[idx] || '';
+                      });
+                      parsedData.push(rowObject);
+                    }
+                  } else if (file.name.endsWith('.xlsx')) {
+                    if (typeof window.XLSX === 'undefined') {
+                      displayModal('A biblioteca XLSX não está carregada. O upload de XLSX não funcionará.');
+                      console.error('XLSX library not loaded.');
+                      return;
+                    }
+                    const workbook = window.XLSX.read(data, { type: 'array' });
+                    const sheetName = workbook.SheetNames[0];
+                    const worksheet = workbook.Sheets[sheetName];
+                    const jsonData = window.XLSX.utils.sheet_to_json(worksheet, { header: 1 }); 
+
+                    if (jsonData.length === 0) {
+                      displayModal('O arquivo XLSX está vazio.');
+                      return;
+                    }
+                    allHeaders = jsonData[0].map(header => header.toString().trim());
+                    parsedData = jsonData.slice(1).map(row => {
+                      const rowObject = {};
+                      allHeaders.forEach((header, idx) => {
+                        rowObject[header] = row[idx] !== undefined ? row[idx] : '';
+                      });
+                      return rowObject;
+                    });
+
+                  } else {
+                    displayModal('Formato de arquivo não suportado. Por favor, faça o upload de um arquivo CSV ou XLSX.');
+                    return;
+                  }
+
+                  const newProducts = [];
+                  const requiredHeaders = [
+                    'nome do produto padrão(pt-br)',
+                    'Peso',
+                    'oferta especial(shein-br_BRL)', 
+                    'preço original(shein-br_BRL)',
+                    'SKU',
+                    'vendedorSKU',
+                    'imagem detalhada1'
+                  ];
+
+                  const missingHeaders = requiredHeaders.filter(header => !allHeaders.some(h => h.toLowerCase() === header.toLowerCase()));
+                  if (missingHeaders.length > 0) {
+                    displayModal(`O arquivo deve conter as colunas: ${missingHeaders.join(', ')}. Por favor, verifique os nomes.`);
+                    return;
+                  }
+
+                  parsedData.forEach((rawProductData, i) => {
+                    const getField = (dataObj, possibleNames) => {
+                      for (const name of possibleNames) {
+                        const foundKey = Object.keys(dataObj).find(key => key.toLowerCase().trim() === name.toLowerCase().trim());
+                        if (foundKey) return dataObj[foundKey];
+                      }
+                      return undefined;
+                    };
+
+                    const productName = getField(rawProductData, ['nome do produto padrão(pt-br)', 'nome do produto padrão']);
+                    let rawWeightValue = getField(rawProductData, ['Peso', 'Peso (kg)']);
+                    let weightInKg;
+
+                    let weightString = String(rawWeightValue).toLowerCase().replace(/,/g, '.').trim();
+
+                    if (weightString.endsWith('g')) {
+                        weightInKg = parseFloat(weightString.replace('g', '')) / 1000;
+                    } else if (weightString.endsWith('kg')) {
+                        weightInKg = parseFloat(weightString.replace('kg', ''));
+                    } else {
+                        weightInKg = parseFloat(weightString) / 1000;
+                    }
+
+                    let sellingPrice = parseFloat(getField(rawProductData, ['oferta especial(shein-br_BRL)', 'oferta especial']));
+                    
+                    if (isNaN(sellingPrice) || sellingPrice === 0) {
+                      sellingPrice = parseFloat(getField(rawProductData, ['preço original(shein-br_BRL)', 'preço original']));
+                    }
+
+                    const sku = getField(rawProductData, ['SKU']);
+                    const sellerSku = getField(rawProductData, ['vendedorSKU']);
+                    const imageUrl = getField(rawProductData, ['imagem detalhada1']);
+
+                    if (isNaN(weightInKg) || isNaN(sellingPrice) || !productName || !sku) {
+                      console.warn(`Linha ${i + 2} ignorada devido a dados inválidos: ${JSON.stringify(rawProductData)}`);
+                      return;
+                    }
+
+                    newProducts.push({
+                      sku: sku,
+                      sellerSku: sellerSku,
+                      name: productName,
+                      weight: weightInKg,
+                      originalPrice: sellingPrice,
+                      cost: '',
+                      marketplaceCommission: 0,
+                      freightCost: 0,
+                      finalPrice: 0,
+                      profit: 0,
+                      profitMargin: 0,
+                      imageUrl: imageUrl,
+                      allRawData: rawProductData
+                    });
+                  });
+                  setProducts(newProducts);
+                  setSelectedProducts({}); // Limpar seleção ao carregar nova planilha
+                } catch (error) {
+                  console.error("Erro ao processar o arquivo:", error);
+                  displayModal('Erro ao processar o arquivo. Certifique-se de que o formato está correto e que o separador de CSV é vírgula.');
+                }
+              };
+              reader.readAsArrayBuffer(file);
+            }
+          };
+
+          // Lidar com a mudança do custo do produto
+          const handleCostChange = (index, value) => {
+            const updatedProducts = [...products];
+            updatedProducts[index].cost = value === '' ? '' : parseFloat(value);
+            calculateProfit(updatedProducts[index]);
+            setProducts(updatedProducts);
+          };
+
+          // Função para calcular o lucro
+          const calculateProfit = (product) => {
+            const sellingPrice = isNaN(parseFloat(product.originalPrice)) ? 0 : parseFloat(product.originalPrice);
+            const weight = isNaN(parseFloat(product.weight)) ? 0 : parseFloat(product.weight);
+
+            const effectiveCost = isNaN(parseFloat(product.cost)) ? 0 : parseFloat(product.cost);
+
+            const marketplaceCommission = sellingPrice * COMMISSION_RATE;
+            const freightCost = getFreightCost(weight);
+            const finalPrice = sellingPrice - marketplaceCommission - freightCost;
+            const profit = finalPrice - effectiveCost;
+            const profitMargin = (sellingPrice > 0) ? (profit / sellingPrice) * 100 : 0;
+
+            product.marketplaceCommission = marketplaceCommission;
+            product.freightCost = freightCost;
+            product.finalPrice = finalPrice;
+            product.profit = profit;
+            product.profitMargin = profitMargin;
+          };
+
+          // Recalcular o lucro para todos os produtos quando os produtos mudam
+          React.useEffect(() => {
+            const updatedProducts = products.map(product => {
+              const newProduct = { ...product };
+              calculateProfit(newProduct);
+              return newProduct;
+            });
+            setProducts(updatedProducts);
+          }, [products.length]);
+
+          // Função para ordenar os produtos pela margem de lucro (menor para maior)
+          const handleSortByProfit = () => {
+            const sortedProducts = [...filteredProducts].sort((a, b) => a.profitMargin - b.profitMargin);
+            setProducts(sortedProducts);
+          };
+
+          // Função para salvar ou atualizar um produto no Firestore
+          // Retorna true em caso de sucesso, false em caso de falha.
+          const saveProductToFirestore = async (product) => {
+            // Verifica se o Firebase e o userId estão prontos e se a API Key é válida
+            const firebaseConfig = typeof window.__firebase_config !== 'undefined' ? JSON.parse(window.__firebase_config) : {};
+            if (!db || !userId || !isAuthReady || !firebaseConfig.apiKey || firebaseConfig.apiKey === "COLE_SUA_API_KEY_AQUI") {
+              console.error("Tentativa de salvar sem Firebase/userId/Auth ou API Key válida. db:", db, "userId:", userId, "isAuthReady:", isAuthReady, "apiKey:", firebaseConfig.apiKey);
+              // Não exibe modal aqui, pois será tratado pela função de salvamento em massa
+              return false; 
+            }
+
+            try {
+              const appId = typeof window.__app_id !== 'undefined' ? window.__app_id : 'default-app-id';
+              const anunciosCollectionRef = window.firebaseCollection(db, `artifacts/${appId}/users/${userId}/anuncios`);
+              
+              // === LÓGICA ATUALIZADA: Verificar se o produto já existe pelo SKU ===
+              const q = window.firebaseQuery(anunciosCollectionRef, window.firebaseWhere("sku", "==", product.sku));
+              const querySnapshot = await window.firebaseGetDocs(q);
+
+              const productDataToSave = {
+                sku: product.sku,
+                sellerSku: product.sellerSku,
+                name: product.name,
+                sellingPrice: product.originalPrice,
+                cost: product.cost,
+                marketplaceCommission: product.marketplaceCommission,
+                freightCost: product.freightCost,
+                profit: product.profit,
+                profitMargin: product.profitMargin,
+                imageUrl: product.imageUrl,
+                savedAt: window.firebaseServerTimestamp(),
+              };
+
+              if (!querySnapshot.empty) {
+                // Se o produto já existe, atualiza o primeiro documento encontrado
+                const docToUpdate = querySnapshot.docs[0];
+                await window.firebaseUpdateDoc(window.firebaseDoc(anunciosCollectionRef, docToUpdate.id), productDataToSave);
+                console.log(`"${product.name}" (SKU: ${product.sku}) atualizado com sucesso!`);
+              } else {
+                // Se o produto não existe, adiciona um novo documento
+                await window.firebaseAddDoc(anunciosCollectionRef, productDataToSave);
+                console.log(`"${product.name}" (SKU: ${product.sku}) salvo como um novo anúncio!`);
+              }
+              return true; // Sucesso
+            } catch (error) {
+              console.error("Erro ao salvar/atualizar produto no Firestore:", error);
+              // Não exibe modal aqui
+              return false; // Falha
+            }
+          };
+
+          // Seleção em massa para a tabela de rentabilidade
+          const handleProductSelect = (sku, isChecked) => {
+            setSelectedProducts(prev => ({ ...prev, [sku]: isChecked }));
+          };
+
+          const handleSelectAllProducts = (event) => {
+            const isChecked = event.target.checked;
+            const newSelection = {};
+            filteredProducts.forEach(product => {
+              newSelection[product.sku] = isChecked;
+            });
+            setSelectedProducts(newSelection);
+          };
+
+          const handleSaveSelectedProducts = async () => {
+            const productsToSave = filteredProducts.filter(product => selectedProducts[product.sku]);
+            if (productsToSave.length === 0) {
+              displayModal("Nenhum produto selecionado para salvar.");
+              return;
+            }
+
+            // Exibir modal de "Salvando..."
+            displayModal(`A salvar ${productsToSave.length} anúncios...`);
+
+            let successfulSaves = 0;
+            let failedSaves = 0;
+
+            for (const product of productsToSave) {
+              const success = await saveProductToFirestore(product);
+              if (success) {
+                successfulSaves++;
+              } else {
+                failedSaves++;
+              }
+            }
+            
+            // Exibir modal de resumo após todas as operações
+            let summaryMessage = `Operação concluída:\n${successfulSaves} anúncios salvos/atualizados com sucesso.`;
+            if (failedSaves > 0) {
+                summaryMessage += `\n${failedSaves} anúncios falharam ao salvar. Verifique a consola para detalhes.`;
+            }
+            displayModal(summaryMessage);
+            setSelectedProducts({}); // Limpar seleção após salvar
+          };
+
+          // Seleção em massa e deleção para a aba de anúncios salvos
+          const handleAdsSelect = (id, isChecked) => {
+            setSelectedAds(prev => ({ ...prev, [id]: isChecked }));
+          };
+
+          const handleSelectAllAds = (event) => {
+            const isChecked = event.target.checked;
+            const newSelection = {};
+            filteredSavedAds.forEach(ad => {
+              newSelection[ad.id] = isChecked;
+            });
+            setSelectedAds(newSelection);
+          };
+
+          const handleDeleteSelectedAds = async () => {
+            const adsToDelete = savedProducts.filter(ad => selectedAds[ad.id]);
+            if (adsToDelete.length === 0) {
+              displayModal("Nenhum anúncio selecionado para excluir.");
+              return;
+            }
+
+            showConfirmation(`Tem certeza que deseja excluir ${adsToDelete.length} anúncios selecionados? Esta ação não pode ser desfeita.`, async () => {
+                displayModal(`A excluir ${adsToDelete.length} anúncios...`);
+                let successfulDeletes = 0;
+                let failedDeletes = 0;
+
+                const appId = typeof window.__app_id !== 'undefined' ? window.__app_id : 'default-app-id';
+                const anunciosCollectionRef = window.firebaseCollection(db, `artifacts/${appId}/users/${userId}/anuncios`);
+
+                for (const ad of adsToDelete) {
+                  try {
+                    await window.firebaseDeleteDoc(window.firebaseDoc(anunciosCollectionRef, ad.id)); // Use deleteDoc from firebase/firestore
+                    console.log(`"${ad.name}" excluído com sucesso!`);
+                    successfulDeletes++;
+                  } catch (error) {
+                    console.error("Erro ao excluir anúncio:", ad.name, error);
+                    failedDeletes++;
+                  }
+                }
+                // Exibir modal de resumo após todas as operações
+                let summaryMessage = `Operação de exclusão concluída:\n${successfulDeletes} anúncios excluídos com sucesso.`;
+                if (failedDeletes > 0) {
+                    summaryMessage += `\n${failedDeletes} anúncios falharam ao excluir. Verifique a consola para detalhes.`;
+                }
+                displayModal(summaryMessage);
+                setSelectedAds({}); // Limpar seleção após exclusão
+            });
+          };
+
+
+          // Produtos filtrados com base no termo de pesquisa (aba Rentabilidade)
+          const filteredProducts = products.filter(product => {
+            const lowerCaseSearchTerm = searchTerm.toLowerCase();
+            return (
+              (product.name && product.name.toLowerCase().includes(lowerCaseSearchTerm)) ||
+              (product.sku && product.sku.toLowerCase().includes(lowerCaseSearchTerm)) ||
+              (product.sellerSku && product.sellerSku.toLowerCase().includes(lowerCaseSearchTerm))
+            );
+          });
+
+          // Anúncios salvos filtrados com base no termo de pesquisa (aba Meus Anúncios)
+          const filteredSavedAds = savedProducts.filter(ad => {
+            const lowerCaseSearchTerm = adsSearchTerm.toLowerCase();
+            return (
+              (ad.name && ad.name.toLowerCase().includes(lowerCaseSearchTerm)) ||
+              (ad.sku && ad.sku.toLowerCase().includes(lowerCaseSearchTerm)) ||
+              (ad.sellerSku && ad.sellerSku.toLowerCase().includes(lowerCaseSearchTerm))
+            );
+          });
+
+          return (
+            // Contêiner mais externo: Garante que a página não role horizontalmente
+            <div className="min-h-screen bg-gradient-to-br from-purple-500 to-indigo-600 text-white font-sans flex flex-col items-center overflow-x-hidden px-4">
+              {/* Contêiner principal de conteúdo: Agora ocupa a largura total do ecrã com preenchimento responsivo */}
+              <div className="w-full mx-auto bg-white bg-opacity-10 backdrop-filter backdrop-blur-lg rounded-xl shadow-2xl p-8 my-6">
+                <h1 className="text-4xl font-bold mb-8 text-center text-white drop-shadow-lg">
+                  📈 Calculadora de Lucratividade de Produtos
+                </h1>
+
+                {/* Menu de Navegação */}
+                <div className="flex justify-center mb-8">
+                  <button
+                    onClick={() => setActiveTab('profitability')}
+                    className={`py-2 px-6 rounded-l-full text-lg font-bold transition-all duration-300 ${
+                      activeTab === 'profitability'
+                        ? 'bg-purple-700 text-white shadow-md'
+                        : 'bg-purple-600 hover:bg-purple-700 text-purple-200'
+                    }`}
+                  >
+                    Rentabilidade
+                  </button>
+                  <button
+                    onClick={() => setActiveTab('ads')}
+                    className={`py-2 px-6 rounded-r-full text-lg font-bold transition-all duration-300 ${
+                      activeTab === 'ads'
+                        ? 'bg-purple-700 text-white shadow-md'
+                        : 'bg-purple-600 hover:bg-purple-700 text-purple-200'
+                    }`}
+                    disabled={!isAuthReady}
+                  >
+                    Meus Anúncios
+                  </button>
+                </div>
+
+                {/* Conteúdo da Aba Rentabilidade */}
+                {activeTab === 'profitability' && (
+                  <>
+                    {/* Componente de upload de arquivo */}
+                    <div className="mb-8 p-6 bg-white bg-opacity-15 rounded-lg border border-white border-opacity-20 shadow-inner flex flex-col items-center">
+                      <label 
+                        htmlFor="file-upload" 
+                        className={`cursor-pointer font-bold py-3 px-6 rounded-full transition-all duration-300 ease-in-out shadow-lg ${
+                          isXLSXLoaded && isAuthReady ? 'bg-purple-700 hover:bg-purple-800 text-white' : 'bg-gray-500 text-gray-300 cursor-not-allowed'
+                        }`}
+                      >
+                        {isXLSXLoaded && isAuthReady ? 'Upload da Planilha CSV/XLSX' : 'A carregar sistema...'}
+                      </label>
+                      <input
+                        id="file-upload"
+                        type="file"
+                        accept=".csv, .xlsx"
+                        onChange={handleFileUpload}
+                        className="hidden"
+                        disabled={!isXLSXLoaded || !isAuthReady}
+                      />
+                      <p className="mt-4 text-gray-200 text-sm text-center">
+                        Envie sua planilha de informações de produtos (CSV ou XLSX)
+                      </p>
+                      {!isAuthReady && (
+                        <p className="mt-2 text-yellow-300 text-sm">Aguardando inicialização do sistema de salvamento...</p>
+                      )}
+                    </div>
+
+                    {/* Informações de Comissão e Frete */}
+                    <div className="mb-8 p-6 bg-white bg-opacity-15 rounded-lg border border-white border-opacity-20 shadow-inner flex flex-col items-center">
+                      <h2 className="text-2xl font-semibold mb-4 text-white">Configurações de Custos</h2>
+                      <p className="text-lg text-gray-200 mb-4">
+                        **Taxa de Comissão do Marketplace:** <span className="font-bold text-green-300">{(COMMISSION_RATE * 100).toFixed(0)}%</span>
+                      </p>
+                      <h3 className="text-xl font-semibold mb-3 text-white">Tabela de Intermediação de Frete</h3>
+                      <table className="w-full max-w-xs text-left bg-purple-800 bg-opacity-50 rounded-lg overflow-hidden">
+                        <thead><tr className="bg-purple-900 bg-opacity-70"><th className="px-4 py-2 text-sm font-semibold">Faixa de Peso (kg)</th><th className="px-4 py-2 text-sm font-semibold">Custo (R$)</th></tr></thead>
+                        <tbody>{FREIGHT_TABLE.map((range, index) => (<tr key={index} className="border-t border-white border-opacity-10"><td className="px-4 py-2 text-sm text-gray-100">{index === 0 ? `Até ${range.maxWeight} kg` : `De ${FREIGHT_TABLE[index - 1].maxWeight} a ${range.maxWeight} kg`}</td><td className="px-4 py-2 text-sm text-gray-100">{range.cost.toFixed(2)}</td></tr>))}</tbody>
+                      </table>
+                    </div>
+
+                    {/* Filtro de pesquisa, Seleção em Massa e Botão de Ordenação */}
+                    {products.length > 0 && (
+                      <div className="mb-6 flex flex-col md:flex-row items-center justify-between gap-4 p-4 bg-white bg-opacity-15 rounded-lg border border-white border-opacity-20 shadow-inner">
+                        <div className="w-full md:w-1/2">
+                          <input
+                            type="text"
+                            placeholder="Pesquisar por SKU ou Nome do Produto..."
+                            value={searchTerm}
+                            onChange={(e) => setSearchTerm(e.target.value)}
+                            className="w-full p-2 bg-gray-700 bg-opacity-50 text-white rounded-md border border-gray-600 focus:outline-none focus:ring-2 focus:ring-purple-500 transition-all duration-200"
+                          />
+                        </div>
+                        <div className="flex items-center gap-4">
+                            <label className="flex items-center text-sm text-gray-200 cursor-pointer">
+                                <input
+                                    type="checkbox"
+                                    onChange={handleSelectAllProducts}
+                                    checked={filteredProducts.length > 0 && filteredProducts.every(product => selectedProducts[product.sku])}
+                                    className="mr-2 form-checkbox h-4 w-4 text-purple-600 transition duration-150 ease-in-out rounded-md"
+                                />
+                                Selecionar Todos
+                            </label>
+                            <button
+                                onClick={handleSaveSelectedProducts}
+                                disabled={!isAuthReady || Object.values(selectedProducts).every(val => !val)}
+                                className={`bg-green-600 hover:bg-green-700 text-white font-bold py-2 px-5 rounded-full text-sm transition-all duration-300 ease-in-out transform hover:scale-105 shadow-lg flex-shrink-0 ${!isAuthReady || Object.values(selectedProducts).every(val => !val) ? 'opacity-50 cursor-not-allowed' : ''}`}
+                            >
+                                Salvar Selecionados
+                            </button>
+                            <button
+                                onClick={handleSortByProfit}
+                                className="bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 px-5 rounded-full transition-all duration-300 ease-in-out transform hover:scale-105 shadow-lg flex-shrink-0"
+                            >
+                                Ordenar por Menor Rentabilidade
+                            </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Tabela de produtos */}
+                    {products.length > 0 && (
+                      <div className="overflow-x-auto w-full mb-8">
+                        <table className="min-w-full bg-white bg-opacity-15 rounded-lg shadow-inner">
+                          <thead><tr className="bg-purple-700 bg-opacity-50 text-white">
+                            <th className="px-2 py-2 text-left text-xs font-semibold"></th> {/* Checkbox Column */}
+                            <th className="px-2 py-2 text-left text-xs font-semibold">Vendedor SKU</th>
+                            <th className="px-2 py-2 text-left text-xs font-semibold">Produto</th>
+                            <th className="px-2 py-2 text-right text-xs font-semibold">Peso (kg)</th>
+                            <th className="px-2 py-2 text-right text-xs font-semibold">Preço Oferta (R$)</th>
+                            <th className="px-2 py-2 text-right text-xs font-semibold">Custo (R$)</th>
+                            <th className="px-2 py-2 text-right text-xs font-semibold">Comissão (R$)</th>
+                            <th className="px-2 py-2 text-right text-xs font-semibold">Frete (R$)</th>
+                            <th className="px-2 py-2 text-right text-xs font-semibold">Preço Final (R$)</th>
+                            <th className="px-2 py-2 text-right text-xs font-semibold">Lucro (R$)</th>
+                            <th className="px-2 py-2 text-right text-xs font-semibold rounded-tr-lg">Margem (%)</th>
+                          </tr></thead>
+                          <tbody>
+                            {filteredProducts.length === 0 ? (
+                              <tr>
+                                <td colSpan="12" className="px-2 py-2 text-center text-gray-200">Nenhum produto encontrado com o termo de pesquisa.</td>
+                              </tr>
+                            ) : (
+                              filteredProducts.map((product, index) => (
+                                <tr key={product.sku} className="border-t border-white border-opacity-20 hover:bg-white hover:bg-opacity-20 transition-all duration-200">
+                                  <td className="px-2 py-2 text-xs text-gray-100">
+                                      <input
+                                          type="checkbox"
+                                          checked={!!selectedProducts[product.sku]}
+                                          onChange={(e) => handleProductSelect(product.sku, e.target.checked)}
+                                          className="form-checkbox h-4 w-4 text-purple-600 transition duration-150 ease-in-out rounded-md"
+                                      />
+                                  </td>
+                                  <td className="px-2 py-2 text-xs text-gray-100">{product.sellerSku}</td>
+                                  <td className="px-2 py-2 text-xs text-gray-100 whitespace-normal break-words">{product.name}</td>
+                                  <td className="px-2 py-2 text-xs text-gray-100 text-right">{product.weight.toFixed(3)}</td>
+                                  <td className="px-2 py-2 text-xs text-gray-100 text-right">{product.originalPrice.toFixed(2)}</td>
+                                  <td className="px-2 py-2 text-xs text-right">
+                                    <input
+                                      type="number"
+                                      value={product.cost}
+                                      onChange={(e) => handleCostChange(index, e.target.value)}
+                                      className="w-16 p-1 bg-gray-700 bg-opacity-50 text-white rounded-md border border-gray-600 focus:outline-none focus:ring-1 focus:ring-purple-500 transition-all duration-200 text-right text-xs"
+                                      placeholder="Custo"
+                                    />
+                                  </td>
+                                  <td className="px-2 py-2 text-xs text-gray-100 text-right">{product.marketplaceCommission.toFixed(2)}</td>
+                                  <td className="px-2 py-2 text-xs text-gray-100 text-right">{product.freightCost.toFixed(2)}</td>
+                                  <td className="px-2 py-2 text-xs text-gray-100 text-right">{product.finalPrice.toFixed(2)}</td>
+                                  <td className={`px-2 py-2 text-xs text-right ${product.profit >= 0 ? 'text-green-300' : 'text-red-300'}`}>
+                                    {product.profit.toFixed(2)}
+                                  </td>
+                                  <td className={`px-2 py-2 text-xs text-right ${product.profitMargin >= 0 ? 'text-green-300' : 'text-red-300'}`}>
+                                    {product.profitMargin.toFixed(2)}%
+                                  </td>
+                                </tr>
+                              ))
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {/* Conteúdo da Aba Anúncios Salvos */}
+                {activeTab === 'ads' && db && userId && (
+                  <div className="w-full mt-8 p-8 bg-white bg-opacity-10 backdrop-filter backdrop-blur-lg rounded-xl shadow-2xl">
+                    <h2 className="text-3xl font-bold mb-6 text-center text-white drop-shadow-lg">
+                      ✨ Meus Anúncios Salvos
+                    </h2>
+                    
+                    {/* Filtro de pesquisa para Meus Anúncios e Botões de Ação em Massa */}
+                    <div className="mb-6 flex flex-col md:flex-row items-center justify-between gap-4 p-4 bg-white bg-opacity-15 rounded-lg border border-white border-opacity-20 shadow-inner">
+                        <div className="w-full md:w-1/2">
+                            <input
+                                type="text"
+                                placeholder="Pesquisar por SKU ou Nome do Anúncio..."
+                                value={adsSearchTerm}
+                                onChange={(e) => setAdsSearchTerm(e.target.value)}
+                                className="w-full p-2 bg-gray-700 bg-opacity-50 text-white rounded-md border border-gray-600 focus:outline-none focus:ring-2 focus:ring-purple-500 transition-all duration-200"
+                            />
+                        </div>
+                        <div className="flex items-center gap-4">
+                            <label className="flex items-center text-sm text-gray-200 cursor-pointer">
+                                <input
+                                    type="checkbox"
+                                    onChange={handleSelectAllAds}
+                                    checked={filteredSavedAds.length > 0 && filteredSavedAds.every(ad => selectedAds[ad.id])}
+                                    className="mr-2 form-checkbox h-4 w-4 text-purple-600 transition duration-150 ease-in-out rounded-md"
+                                />
+                                Selecionar Todos
+                            </label>
+                            <button
+                                onClick={handleDeleteSelectedAds}
+                                disabled={!isAuthReady || Object.values(selectedAds).every(val => !val)}
+                                className={`bg-red-600 hover:bg-red-700 text-white font-bold py-2 px-5 rounded-full text-sm transition-all duration-300 ease-in-out transform hover:scale-105 shadow-lg flex-shrink-0 ${!isAuthReady || Object.values(selectedAds).every(val => !val) ? 'opacity-50 cursor-not-allowed' : ''}`}
+                            >
+                                Excluir Selecionados
+                            </button>
+                        </div>
+                    </div>
+
+                    {filteredSavedAds.length === 0 ? (
+                      <p className="text-gray-200 text-center text-lg">Nenhum anúncio salvo ainda. Salve alguns produtos para vê-los aqui!</p>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                        {filteredSavedAds.map((product) => (
+                          <div key={product.id} className="bg-purple-800 bg-opacity-40 rounded-lg shadow-xl p-4 flex flex-col items-center text-center border border-white border-opacity-20 transform transition-all duration-300 hover:scale-105 relative">
+                            <input
+                                type="checkbox"
+                                checked={!!selectedAds[product.id]}
+                                onChange={(e) => handleAdsSelect(product.id, e.target.checked)}
+                                className="absolute top-2 left-2 form-checkbox h-4 w-4 text-purple-600 transition duration-150 ease-in-out rounded-md"
+                            />
+                            {product.imageUrl && (
+                              <img 
+                                src={product.imageUrl} 
+                                alt={product.name} 
+                                className="w-full h-32 object-contain rounded-md mb-3 border border-purple-400" 
+                                onError={(e) => { e.target.onerror = null; e.target.src = "https://placehold.co/150x100/A78BFA/ffffff?text=Sem+Imagem"; }} // Fallback
+                              />
+                            )}
+                            {!product.imageUrl && (
+                              <div className="w-full h-32 flex items-center justify-center bg-purple-700 rounded-md mb-3 text-gray-300 text-sm">Sem Imagem</div>
+                            )}
+                            <h4 className="text-lg font-semibold text-white mb-2">{product.name}</h4>
+                            <p className="text-sm text-gray-200">
+                              **SKU:** {product.sku} <br />
+                              **Vendedor SKU:** {product.sellerSku || 'N/A'}
+                            </p>
+                            <p className="text-sm text-gray-200">
+                              **Preço Oferta:** R$ {product.sellingPrice ? product.sellingPrice.toFixed(2) : '0.00'}
+                            </p>
+                            <p className="text-sm text-gray-200">
+                              **Custo:** R$ {product.cost ? parseFloat(product.cost).toFixed(2) : '0.00'}
+                            </p>
+                            <p className="text-sm text-gray-200">
+                              **Frete:** R$ {product.freightCost ? product.freightCost.toFixed(2) : '0.00'}
+                            </p>
+                            <p className="text-sm text-gray-200">
+                              **Comissão:** R$ {product.marketplaceCommission ? product.marketplaceCommission.toFixed(2) : '0.00'}
+                            </p>
+                            <p className={`text-lg font-bold ${product.profit >= 0 ? 'text-green-300' : 'text-red-300'} mt-2`}>
+                              Lucro: R$ {product.profit ? product.profit.toFixed(2) : '0.00'}
+                            </p>
+                            <p className={`text-md font-bold ${product.profitMargin >= 0 ? 'text-green-300' : 'text-red-300'}`}>
+                              Margem: {product.profitMargin ? product.profitMargin.toFixed(2) : '0.00'}%
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Modal de mensagem */}
+                {showModal && (
+                  <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+                    <div className="bg-white p-6 rounded-lg shadow-xl text-gray-800 max-w-sm text-center transform scale-100 transition-transform duration-300">
+                      <h3 className="text-xl font-semibold mb-4">Aviso!</h3>
+                      <p className="mb-6">{modalMessage}</p>
+                      <button
+                        onClick={closeModal}
+                        className="bg-purple-600 hover:bg-purple-700 text-white font-bold py-2 px-4 rounded-md transition-all duration-300"
+                      >
+                        Entendi
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Modal de Confirmação (Novo) */}
+                {showConfirmModal && (
+                  <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+                    <div className="bg-white p-6 rounded-lg shadow-xl text-gray-800 max-w-sm text-center transform scale-100 transition-transform duration-300">
+                      <h3 className="text-xl font-semibold mb-4">Confirmar Ação</h3>
+                      <p className="mb-6">{modalMessage}</p>
+                      <div className="flex justify-center gap-4">
+                        <button
+                          onClick={() => handleConfirmResponse(true)}
+                          className="bg-green-600 hover:bg-green-700 text-white font-bold py-2 px-4 rounded-md transition-all duration-300"
+                        >
+                          Confirmar
+                        </button>
+                        <button
+                          onClick={() => handleConfirmResponse(false)}
+                          className="bg-red-600 hover:bg-red-700 text-white font-bold py-2 px-4 rounded-md transition-all duration-300"
+                        >
+                          Cancelar
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+              </div>
+            </div>
+          );
+        };
+
+        // Renderiza a aplicação React no elemento com id 'root'
+        ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+    </script>
+</body>
+</html>
